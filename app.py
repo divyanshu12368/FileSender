@@ -24,7 +24,6 @@ import io
 import threading
 import random
 import string
-import qrcode
 from flask import Response, session, send_file
 
 app = Flask(__name__)
