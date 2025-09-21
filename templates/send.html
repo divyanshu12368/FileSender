@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Send File</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.7.2/font/bootstrap-icons.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-light bg-white shadow-sm">
+        <div class="container">
+            <a class="navbar-brand" href="/"><i class="bi bi-send-fill"></i> File Sender</a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav ms-auto">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="/send">Send</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/receive">Receive</a>
+                    </li>
+                    <!-- Share nav removed -->
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container py-5">
+        <div class="row justify-content-center">
+            <div class="col-lg-6">
+                <div class="card">
+                    <div class="card-body p-4">
+                        <h2 class="card-title mb-4">Send File</h2>
+                        {% with messages = get_flashed_messages() %}
+                          {% if messages %}
+                            <div class="alert alert-info">{{ messages[0] }}</div>
+                          {% endif %}
+                        {% endwith %}
+                        <!-- Only PeerJS/WebRTC direct transfer UI below -->
+                        <div class="card mt-4 p-3" id="webrtc-div">
+                            <h5>Direct Browser-to-Browser Send (No Upload)</h5>
+                            <div id="peer-id-box">Your Peer ID: <span id="peer-id">...</span></div>
+                            <div class="input-group my-2">
+                                <input type="text" id="receiver-id" class="form-control" placeholder="Receiver Peer ID">
+                            </div>
+                            <div class="mb-2">
+                                <div id="drag-drop-area" style="border: 2px dashed #dee2e6; border-radius: 8px; padding: 24px; text-align: center; cursor: pointer; background: #f8f9fa; margin-bottom: 8px;">
+                                    <span class="text-muted"><i class="bi bi-upload"></i> Drag & drop files here or click to select</span>
+                                    <input type="file" id="webrtc-files" class="form-control" multiple style="display:none;">
+                                </div>
+                                <button class="btn btn-outline-secondary mt-2" id="add-files-btn" type="button"><i class="bi bi-plus"></i> Add More Files</button>
+                            </div>
+                            <div id="file-list"></div>
+                            <div id="webrtc-status" class="text-success mt-2"></div>
+                            <button class="btn btn-primary mt-3" id="send-all-btn">Send All Files</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <!-- PeerJS for WebRTC direct transfer -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script>
+        // --- PeerJS WebRTC direct send logic ---
+        // UI: Show Peer ID and allow file send
+        window.addEventListener('DOMContentLoaded', () => {
+            // All DOM elements now exist, so just use getElementById
+            const dragDropArea = document.getElementById('drag-drop-area');
+            const fileInput = document.getElementById('webrtc-files');
+            const fileListDiv = document.getElementById('file-list');
+            const addFilesBtn = document.getElementById('add-files-btn');
+
+            // Drag & drop logic for new area
+            dragDropArea.addEventListener('click', () => fileInput.click());
+            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+                dragDropArea.addEventListener(eventName, e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                });
+            });
+            ['dragenter', 'dragover'].forEach(eventName => {
+                dragDropArea.addEventListener(eventName, () => {
+                    dragDropArea.style.borderColor = 'var(--primary-color, #0d6efd)';
+                });
+            });
+            ['dragleave', 'drop'].forEach(eventName => {
+                dragDropArea.addEventListener(eventName, () => {
+                    dragDropArea.style.borderColor = '#dee2e6';
+                });
+            });
+            dragDropArea.addEventListener('drop', e => {
+                const dt = e.dataTransfer;
+                const files = dt.files;
+                // Add files to file input and trigger change event
+                const dataTransfer = new DataTransfer();
+                for (let i = 0; i < files.length; i++) {
+                    dataTransfer.items.add(files[i]);
+                }
+                fileInput.files = dataTransfer.files;
+                fileInput.dispatchEvent(new Event('change'));
+            });
+
+            // PeerJS logic
+            // Generate a short 8-digit numeric ID (to match receive.html)
+            function makeNumericId(length=8) {
+                let result = '';
+                for (let i = 0; i < length; i++) {
+                    result += Math.floor(Math.random() * 10).toString();
+                }
+                return result;
+            }
+            const customId = makeNumericId(8);
+            const peer = new Peer(customId);
+            peer.on('open', id => {
+                document.getElementById('peer-id').textContent = id;
+            });
+
+            // Multi-file state
+            let fileQueue = [];
+
+            function renderFileList() {
+                fileListDiv.innerHTML = '';
+                fileQueue.forEach((fileObj, idx) => {
+                    const fileRow = document.createElement('div');
+                    fileRow.className = 'card mb-3 p-3';
+                    fileRow.style.minWidth = '100%';
+                    fileRow.style.maxWidth = '100%';
+                    fileRow.style.overflow = 'hidden';
+                    fileRow.innerHTML = `
+                        <div class="d-flex align-items-center justify-content-between flex-wrap" style="gap: 8px;">
+                            <div style="max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${fileObj.file.name}">
+                                <b>${truncateFileName(fileObj.file.name, 40)}</b> <span class="text-muted">(${(fileObj.file.size/1024/1024).toFixed(2)} MB)</span>
+                            </div>
+                            <div class="d-flex flex-wrap gap-1">
+                                <button class="btn btn-sm btn-outline-danger" data-action="remove" data-idx="${idx}"><i class="bi bi-x"></i> Remove</button>
+                                <button class="btn btn-sm btn-outline-warning" data-action="pause" data-idx="${idx}"><i class="bi bi-pause"></i> ${fileObj.paused ? 'Resume' : 'Pause'}</button>
+                                <button class="btn btn-sm btn-outline-secondary" data-action="cancel" data-idx="${idx}"><i class="bi bi-stop"></i> Cancel</button>
+                            </div>
+                        </div>
+                        <div class="progress mt-2" style="height: 20px;">
+                            <div id="progress-bar-${idx}" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%">0%</div>
+                        </div>
+                        <div class="small mt-1" id="progress-info-${idx}">0 MB / ${(fileObj.file.size/1024/1024).toFixed(2)} MB</div>
+                        <div class="small text-muted" id="progress-speed-${idx}"></div>
+                    `;
+                    fileListDiv.appendChild(fileRow);
+                    // After adding, if file is done, keep bar green and filled with 'Completely Sent'
+                    const progressBar = fileRow.querySelector(`#progress-bar-${idx}`);
+                    if (fileObj.status === 'done') {
+                        if (progressBar) {
+                            progressBar.style.width = '100%';
+                            progressBar.textContent = 'Completely Sent';
+                            progressBar.classList.remove('progress-bar-animated');
+                            progressBar.classList.remove('bg-danger');
+                            progressBar.classList.add('bg-success');
+                            progressBar.style.backgroundColor = '#198754';
+                            progressBar.style.color = '#fff';
+                        }
+                        const progressInfo = fileRow.querySelector(`#progress-info-${idx}`);
+                        if (progressInfo) {
+                            progressInfo.textContent = `${(fileObj.file.size/1024/1024).toFixed(2)} MB / ${(fileObj.file.size/1024/1024).toFixed(2)} MB`;
+                        }
+                    } else if (fileObj.status === 'canceled') {
+                        if (progressBar) {
+                            progressBar.style.width = '100%';
+                            progressBar.classList.remove('progress-bar-animated');
+                            progressBar.classList.remove('bg-success');
+                            progressBar.classList.add('bg-danger');
+                            progressBar.textContent = 'Canceled';
+                        }
+                    }
+                });
+            }
+
+            // Helper to truncate long file names
+            function truncateFileName(name, maxLen) {
+                if (name.length <= maxLen) return name;
+                const ext = name.includes('.') ? '.' + name.split('.').pop() : '';
+                return name.slice(0, maxLen - ext.length - 3) + '...' + ext;
+            }
+
+            fileInput.addEventListener('change', (e) => {
+                // Only add files that are not already in the queue (by name and size)
+                const existing = new Set(fileQueue.map(f => f.file.name + '|' + f.file.size));
+                let newFiles = [];
+                for (let file of e.target.files) {
+                    const key = file.name + '|' + file.size;
+                    if (!existing.has(key)) {
+                        const fileObj = {file, status: 'pending', sentBytes: 0, paused: false, canceled: false};
+                        fileQueue.push(fileObj);
+                        existing.add(key);
+                        newFiles.push(fileObj);
+                    }
+                }
+                // If a receiver is connected, send new file metadata immediately
+                var receiverId = document.getElementById('receiver-id').value.trim();
+                if (receiverId && newFiles.length > 0) {
+                    const connMeta = peer.connect(receiverId);
+                    connMeta.on('open', () => {
+                        const fileListMeta = newFiles.map(f => ({
+                            filename: f.file.name,
+                            size: f.file.size
+                        }));
+                        connMeta.send({fileList: fileListMeta});
+                        connMeta.close();
+                    });
+                }
+                renderFileList();
+            });
+            addFilesBtn.addEventListener('click', () => fileInput.click());
+
+            fileListDiv.addEventListener('click', (e) => {
+                const btn = e.target.closest('button');
+                if (!btn) return;
+                const idx = parseInt(btn.getAttribute('data-idx'));
+                const action = btn.getAttribute('data-action');
+                if (action === 'remove') {
+                    // Mark file as canceled before removing
+                    if (fileQueue[idx].status === 'pending' || fileQueue[idx].status === 'sending') {
+                        fileQueue[idx].canceled = true;
+                        fileQueue[idx].status = 'canceled';
+                    }
+                    // If currently sending, and this is the sending file, trigger next
+                    const wasSending = fileQueue[idx].status === 'sending';
+                    fileQueue.splice(idx, 1);
+                    renderFileList();
+                    // If removed file was sending, start next paused file
+                    if (wasSending) {
+                        // Find next paused file and start sending
+                        const receiverId = document.getElementById('receiver-id').value.trim();
+                        let nextIdx = -1;
+                        for (let i = 0; i < fileQueue.length; i++) {
+                            if (fileQueue[i].status === 'pending' && !fileQueue[i].canceled && fileQueue[i].paused) {
+                                nextIdx = i;
+                                break;
+                            }
+                        }
+                        if (nextIdx !== -1) {
+                            fileQueue[nextIdx].paused = false;
+                            renderFileList();
+                            sendFile(fileQueue[nextIdx], nextIdx, receiverId, () => {
+                                // On complete, auto-resume next paused file
+                                let nextNextIdx = -1;
+                                for (let j = nextIdx + 1; j < fileQueue.length; j++) {
+                                    if (fileQueue[j].status === 'pending' && !fileQueue[j].canceled && fileQueue[j].paused) {
+                                        nextNextIdx = j;
+                                        break;
+                                    }
+                                }
+                                if (nextNextIdx !== -1) {
+                                    fileQueue[nextNextIdx].paused = false;
+                                    renderFileList();
+                                    sendFile(fileQueue[nextNextIdx], nextNextIdx, receiverId, () => {});
+                                }
+                            });
+                        }
+                    }
+                } else if (action === 'pause') {
+                    fileQueue[idx].paused = !fileQueue[idx].paused;
+                    // UI update for pause/resume
+                    btn.innerHTML = fileQueue[idx].paused ? '<i class="bi bi-play"></i> Resume' : '<i class="bi bi-pause"></i> Pause';
+                    // If resuming, and file is pending, start sending it
+                    if (!fileQueue[idx].paused && fileQueue[idx].status === 'pending') {
+                        const receiverId = document.getElementById('receiver-id').value.trim();
+                        sendFile(fileQueue[idx], idx, receiverId, () => {
+                            // On complete, auto-resume next paused file
+                            let nextIdx = -1;
+                            for (let j = idx + 1; j < fileQueue.length; j++) {
+                                if (fileQueue[j].status === 'pending' && !fileQueue[j].canceled && fileQueue[j].paused) {
+                                    nextIdx = j;
+                                    break;
+                                }
+                            }
+                            if (nextIdx !== -1) {
+                                fileQueue[nextIdx].paused = false;
+                                renderFileList();
+                                sendFile(fileQueue[nextIdx], nextIdx, receiverId, () => {});
+                            }
+                        });
+                    }
+                } else if (action === 'cancel') {
+                    fileQueue[idx].canceled = true;
+                    fileQueue[idx].status = 'canceled';
+                    // Update progress bar to red and show 'Canceled' immediately
+                    const progressBar = document.getElementById(`progress-bar-${idx}`);
+                    if (progressBar) {
+                        progressBar.classList.remove('progress-bar-animated');
+                        progressBar.classList.add('bg-danger');
+                        progressBar.textContent = 'Canceled';
+                    }
+                    renderFileList();
+                }
+            });
+
+            document.getElementById('send-all-btn').onclick = () => {
+                // Send file list metadata to receiver before sending files
+                var receiverId = document.getElementById('receiver-id').value.trim();
+                if (!receiverId || fileQueue.length === 0) {
+                    document.getElementById('webrtc-status').textContent = 'Enter receiver ID and select files.';
+                    return;
+                }
+                const connMeta = peer.connect(receiverId);
+                connMeta.on('open', () => {
+                    const fileListMeta = fileQueue.filter(f => !f.canceled).map(f => ({
+                        filename: f.file.name,
+                        size: f.file.size
+                    }));
+                    connMeta.send({fileList: fileListMeta});
+                    connMeta.close();
+                });
+                // Removed duplicate declaration of receiverId
+                if (!receiverId || fileQueue.length === 0) {
+                    document.getElementById('webrtc-status').textContent = 'Enter receiver ID and select files.';
+                    return;
+                }
+                // Flexible multi-file resume/pause logic:
+                // 1. Only the first file is resumed, others are paused
+                // 2. User can resume any file
+                // 3. When a file completes, the next paused file auto-resumes
+                // Set all files to paused except the first pending one
+                let firstPendingIdx = -1;
+                for (let i = 0; i < fileQueue.length; i++) {
+                    if (fileQueue[i].status === 'pending' && !fileQueue[i].canceled) {
+                        if (firstPendingIdx === -1) {
+                            firstPendingIdx = i;
+                            fileQueue[i].paused = false;
+                        } else {
+                            fileQueue[i].paused = true;
+                        }
+                    }
+                }
+                renderFileList();
+                function sendNextFile(i) {
+                    if (i >= fileQueue.length) return;
+                    const fileObj = fileQueue[i];
+                    if (fileObj.status === 'pending' && !fileObj.canceled) {
+                        sendFile(fileObj, i, receiverId, () => {
+                            // On complete, auto-resume next paused file
+                            let nextIdx = -1;
+                            for (let j = i + 1; j < fileQueue.length; j++) {
+                                if (fileQueue[j].status === 'pending' && !fileQueue[j].canceled) {
+                                    nextIdx = j;
+                                    break;
+                                }
+                            }
+                            if (nextIdx !== -1) {
+                                fileQueue[nextIdx].paused = false;
+                                renderFileList();
+                                sendNextFile(nextIdx);
+                            }
+                        });
+                    }
+                }
+                if (firstPendingIdx !== -1) {
+                    sendNextFile(firstPendingIdx);
+                }
+            };
+
+            function sendFile(fileObj, idx, receiverId, onComplete) {
+                const conn = peer.connect(receiverId);
+                fileObj.status = 'sending';
+                let startTime = Date.now();
+                let timerInterval = null;
+                let activeTime = 0; // total unpaused time in ms
+                let lastActive = startTime;
+                let pausedAt = null;
+                function updateSpeedAndEta(final) {
+                    const speedDiv = document.getElementById(`progress-speed-${idx}`);
+                    if (speedDiv) {
+                        let now = final ? fileObj._endTime : Date.now();
+                        let totalActive = activeTime;
+                        if (!fileObj.paused && !final) {
+                            totalActive += now - lastActive;
+                        }
+                        let elapsed = totalActive / 1000;
+                        let bytesSent = fileObj.sentBytes;
+                        let speed = elapsed > 0 ? bytesSent / elapsed : 0; // bytes/sec
+                        let speedMB = speed / (1024 * 1024);
+                        let remaining = fileObj.file.size - bytesSent;
+                        let eta = speed > 0 ? remaining / speed : 0;
+                        let etaMin = Math.floor(eta / 60);
+                        let etaSec = Math.floor(eta % 60);
+                        let etaStr = (final || speed === 0) ? '--' : `${etaMin > 0 ? etaMin + 'm ' : ''}${etaSec}s`;
+                        speedDiv.textContent = `Speed: ${speedMB.toFixed(2)} MB/s | ETA: ${etaStr}`;
+                    }
+                }
+                conn.on('open', () => {
+                    conn.send({filename: fileObj.file.name, size: fileObj.file.size});
+                    const chunkSize = 16 * 1024;
+                    let offset = 0;
+                    fileObj.sentBytes = 0;
+                    let canceledByReceiver = false;
+                    timerInterval = setInterval(() => updateSpeedAndEta(false), 1000);
+                    function updateProgress() {
+                        const progressBar = document.getElementById(`progress-bar-${idx}`);
+                        const progressInfo = document.getElementById(`progress-info-${idx}`);
+                        if (progressBar && progressInfo) {
+                            const percent = Math.floor((fileObj.sentBytes / fileObj.file.size) * 100);
+                            progressBar.style.width = percent + '%';
+                            progressBar.textContent = percent + '%';
+                            progressInfo.textContent = `${(fileObj.sentBytes/1024/1024).toFixed(2)} MB / ${(fileObj.file.size/1024/1024).toFixed(2)} MB`;
+                        }
+                    }
+                    function sendChunk() {
+                        const progressBar = document.getElementById(`progress-bar-${idx}`);
+                        const progressInfo = document.getElementById(`progress-info-${idx}`);
+                        if (fileObj.canceled || canceledByReceiver) {
+                            fileObj.status = 'canceled';
+                            if (progressBar) {
+                                progressBar.classList.remove('progress-bar-animated');
+                                progressBar.classList.add('bg-danger');
+                                progressBar.textContent = 'Canceled';
+                            }
+                            if (timerInterval) clearInterval(timerInterval);
+                            fileObj._endTime = Date.now();
+                                updateSpeedAndEta(true);
+                            if (onComplete) onComplete();
+                            return;
+                        }
+                        if (fileObj.paused) {
+                            if (!pausedAt) {
+                                pausedAt = Date.now();
+                                activeTime += pausedAt - lastActive;
+                            }
+                            setTimeout(sendChunk, 500);
+                            return;
+                        } else if (pausedAt) {
+                            // Just resumed
+                            lastActive = Date.now();
+                            pausedAt = null;
+                        }
+                        const reader = new FileReader();
+                        const slice = fileObj.file.slice(offset, offset + chunkSize);
+                        reader.onload = e => {
+                            conn.send({chunk: e.target.result});
+                            offset += chunkSize;
+                            fileObj.sentBytes += e.target.result.byteLength;
+                            updateProgress();
+                            if (offset < fileObj.file.size) sendChunk();
+                            else {
+                                conn.send({done: true});
+                                if (progressBar && progressInfo) {
+                                    progressBar.style.width = '100%';
+                                    progressBar.textContent = '100%';
+                                    progressInfo.textContent = `${(fileObj.file.size/1024/1024).toFixed(2)} MB / ${(fileObj.file.size/1024/1024).toFixed(2)} MB`;
+                                    fileObj.status = 'done';
+                                    progressBar.classList.remove('progress-bar-animated');
+                                    progressBar.classList.add('bg-success');
+                                    // Keep bar green and filled after complete
+                                    progressBar.style.backgroundColor = '#198754'; // Bootstrap green
+                                    progressBar.style.color = '#fff';
+                                }
+                                if (timerInterval) clearInterval(timerInterval);
+                                fileObj._endTime = Date.now();
+                                    updateSpeedAndEta(true);
+                                if (onComplete) onComplete();
+                            }
+                        };
+                        reader.readAsArrayBuffer(slice);
+                    }
+                    // Initial progress bar setup
+                    const progressBarInit = document.getElementById(`progress-bar-${idx}`);
+                    if (progressBarInit) {
+                        progressBarInit.style.width = '0%';
+                        progressBarInit.textContent = '0%';
+                        progressBarInit.classList.add('progress-bar-animated');
+                        progressBarInit.classList.remove('bg-danger','bg-success');
+                    }
+                    updateProgress();
+                    updateSpeedAndEta(false);
+                    sendChunk();
+                    // Listen for cancel and pause/resume from receiver
+                    conn.on('data', data => {
+                        if (data.cancel && data.filename === fileObj.file.name) {
+                            canceledByReceiver = true;
+                            fileObj.canceled = true;
+                            fileObj.status = 'canceled';
+                            if (progressBarInit) {
+                                progressBarInit.classList.remove('progress-bar-animated');
+                                progressBarInit.classList.add('bg-danger');
+                                progressBarInit.textContent = 'Canceled';
+                            }
+                            if (timerInterval) clearInterval(timerInterval);
+                            fileObj._endTime = Date.now();
+                            updateSpeedAndEta(true);
+                            if (onComplete) onComplete();
+                        } else if (typeof data.pause !== 'undefined' && data.filename === fileObj.file.name) {
+                            fileObj.paused = data.pause;
+                        }
+                    });
+                });
+                conn.on('close', () => {
+                    // Optionally update UI
+                });
+            }
+        });
+    </script>
+</body>
+</html>
