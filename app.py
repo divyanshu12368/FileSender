@@ -1,4 +1,3 @@
-
 from flask import Flask, render_template, request, send_from_directory, redirect, url_for, flash
 import os
 import socket
@@ -29,7 +28,7 @@ from flask import Response, session, send_file
 app = Flask(__name__)
 app.secret_key = 'supersecretkey'  # Change this in production
 app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024 * 1024  # 100 GB max-size
-app.config['UPLOAD_MAX_SIZE'] = 100 * 1024 * 1024 * 1024  # 100 GB
+app.config['UPLOAD_MAX_SIZE'] = 100 * 1024 * 1024 * 1024  # 100 GBwaitress-serve --host 0.0.0.0 --port 8000 app:appwaitress-serve --host 0.0.0.0 --port 8000 app:appwaitress-serve --host 0.0.0.0 --port 8000 app:app
 UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), 'uploads')
 LOCAL_IP = get_local_ip()
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -82,7 +81,7 @@ def download_by_code(code):
             file_info = active_transfers.pop(code)
             transfer_locks.pop(code, None)
             return Response(
-                io.BytesIO(file_info['data']),
+                generate_chunks(file_info['data']),
                 mimetype='application/octet-stream',
                 headers={
                     'Content-Disposition': f'attachment; filename={file_info["filename"]}'
@@ -97,3 +96,8 @@ if __name__ == '__main__':
     print(f"\nServer running at: http://{LOCAL_IP}:8000")
     print(f"You can access this server from other devices on your network using this address.\n")
     app.run(host='0.0.0.0', port=8000, debug=True)
+
+def generate_chunks(data, chunk_size=1024*1024):
+    """Yield file data in chunks (default 1MB)."""
+    for i in range(0, len(data), chunk_size):
+        yield data[i:i+chunk_size]
